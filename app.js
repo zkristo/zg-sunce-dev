@@ -10,6 +10,7 @@ const DEV = location.pathname.startsWith('/zg-sunce-dev/');
 const MAP_HOST = DEV
   ? 'https://dev-zagreb-dedede.zvonimir-kristo.workers.dev' : 'https://zagreb-dedede.zvonimir-kristo.workers.dev';
 const MAP_URL = params.get('map') || MAP_HOST + '/map/zagreb3d.js';
+const early = []; // log lines [time, text] from before the map (and its log) exist
 
 // Scene coordinates: X = east, Y = up (metres above data z0), Z = south. Data files use x = east, y = north.
 
@@ -679,6 +680,7 @@ async function updateCloud() {
 async function main() {
   // Start loading the map module and café data immediately while geolocation runs in parallel.
   const firstFix = getFix();
+  early.push([performance.now(), `app start, map module ${MAP_URL}`]);
   const mapModReq = import(MAP_URL);
   const cafesReq = fetch('data/cafes.json').then((r) => { if (!r.ok) throw new Error('cafes'); return r.json(); });
   const skyReq = fetch('data/cafes.sky.bin').then((r) => { if (!r.ok) throw new Error('sky'); return r.arrayBuffer(); });
@@ -686,6 +688,7 @@ async function main() {
     .then((granted) => (granted ? Promise.race([firstFix, new Promise((r) => setTimeout(r, 1500, null))]) : null))
     .then((early) => (early && Math.hypot(early.x, early.y) < 12000 ? { x: early.x, y: early.y, dist: 700 } : {}));
   const { createMap } = await mapModReq;
+  early.push([performance.now(), 'map module imported']);
   const tiles = params.get('tiles');
   let rawCafes, skyBufRaw;
   [map, rawCafes, skyBufRaw] = await Promise.all([
@@ -694,7 +697,7 @@ async function main() {
     skyReq,
   ]);
   map.scene.add(markers, ringSprite, userSprite);
-  if (map.speedLog) addLogButton(map.speedLog);
+  if (map.speedLog) setupLog();
 
   const skyBuf = new Uint8Array(skyBufRaw);
   cafes = rawCafes.map(([id, name, x, y, z], i) => {
@@ -739,6 +742,7 @@ async function main() {
   updateMarkerSizes();
   tick(true);
   $('loading').hidden = true;
+  map.logEvent?.(`app ready: ${cafes.length} cafés`);
   // Outside the map (or no answer) the view stays on the centre, without a message.
   firstFix.then((fix) => { if (fix && !state.user) showUser(fix.x, fix.y); });
 
@@ -752,14 +756,44 @@ main().catch((e) => {
   $('loading').textContent = 'Greška pri učitavanju karte. Pokušaj osvježiti stranicu.';
 });
 
-// Speed log download (dev site or ?log): a text file the user sends back for analysis.
-function addLogButton(speedLog) {
+// Log (dev site or ?log): the map module keeps it; the app adds its own work, and a "Log" button downloads it as a
+// text file the user sends back for analysis.
+function setupLog() {
+  const log = map.logEvent;
+  for (const [t, what] of early) log(`${what} (at ${Math.round(t)} ms after page start)`);
+  // Time the app's own work: every call of these functions gets a line.
+  const timed = (name, f) => function (...args) {
+    const t = performance.now(), r = f.apply(this, args);
+    if (r instanceof Promise) r.then(() => log(`app ${name} done in ${Math.round(performance.now() - t)} ms`), (e) => log(`app ${name} failed: ${e}`));
+    else log(`app ${name} ${(performance.now() - t).toFixed(1)} ms`);
+    return r;
+  };
+  updateMarkerStates = timed('café states', updateMarkerStates);
+  updateMarkerSizes = timed('marker sizes', updateMarkerSizes);
+  computeDay = timed('day sun times', computeDay);
+  applyTime = timed('apply time', applyTime);
+  updateUI = timed('update bubbles', updateUI);
+  renderPanel = timed('render panel', renderPanel);
+  renderSearchList = timed('render search list', renderSearchList);
+  select = timed('select café', select);
+  openPanel = timed('open panel', openPanel);
+  showUser = timed('show my location', showUser);
+  updateCloud = timed('clouds', updateCloud);
+  pick = timed('pick café under finger', pick);
+  // What the user does outside the map.
+  document.addEventListener('click', (e) => {
+    const b = e.target.closest('button, a, li, [role=button]');
+    if (b) log(`click ${b.tagName.toLowerCase()}${b.id ? '#' + b.id : ''} "${(b.ariaLabel || b.textContent || '').trim().slice(0, 40)}"`);
+  }, true);
+  $('slider').addEventListener('input', (e) => log(`slider ${e.target.value}`));
+  navigator.geolocation && navigator.permissions?.query({ name: 'geolocation' }).then((p) => log(`location permission ${p.state}`), () => {});
+
   const b = document.createElement('button');
   b.id = 'btn-log';
   b.textContent = 'Log';
-  b.title = b.ariaLabel = 'Preuzmi zapis brzine';
+  b.title = b.ariaLabel = 'Preuzmi zapis';
   b.addEventListener('click', () => {
-    const url = URL.createObjectURL(new Blob([speedLog()], { type: 'text/plain' }));
+    const url = URL.createObjectURL(new Blob([map.speedLog()], { type: 'text/plain' }));
     const a = Object.assign(document.createElement('a'), { href: url, download: `zg-sunce-log-${new Date().toISOString().slice(0, 16).replace(':', '')}.txt` });
     document.body.append(a);
     a.click();
