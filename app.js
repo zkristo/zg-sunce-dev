@@ -4,7 +4,10 @@ import SunCalc from 'suncalc';
 // The 3D map itself (ground, buildings, trees, light, shadows, camera) comes from zagreb-dedede; this app adds the
 // cafés, their sun and shade, the time bar and the panels. ?map=… loads the map module from elsewhere (testing).
 const params = new URLSearchParams(location.search);
-const MAP_URL = params.get('map') || 'https://zagreb-dedede.zvonimir-kristo.workers.dev/map/zagreb3d.js';
+// The dev site (zg-sunce-dev) uses the map's dev-branch preview.
+const MAP_HOST = location.pathname.startsWith('/zg-sunce-dev/')
+  ? 'https://dev-zagreb-dedede.zvonimir-kristo.workers.dev' : 'https://zagreb-dedede.zvonimir-kristo.workers.dev';
+const MAP_URL = params.get('map') || MAP_HOST + '/map/zagreb3d.js';
 
 // Scene coordinates: X = east, Y = up (metres above data z0), Z = south. Data files use x = east, y = north.
 
