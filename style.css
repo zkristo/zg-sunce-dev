@@ -236,3 +236,4 @@ html, body {
   #tools { flex-direction: row; }
 }
 #top h1.visually-hidden { padding: 0; border: 0; box-shadow: none; }
+#btn-log { font-size: 12px; font-weight: 600; }

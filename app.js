@@ -4,8 +4,10 @@ import SunCalc from 'suncalc';
 // The 3D map itself (ground, buildings, trees, light, shadows, camera) comes from zagreb-dedede; this app adds the
 // cafés, their sun and shade, the time bar and the panels. ?map=… loads the map module from elsewhere (testing).
 const params = new URLSearchParams(location.search);
-// The dev site (zg-sunce-dev) uses the map's dev-branch preview.
-const MAP_HOST = location.pathname.startsWith('/zg-sunce-dev/')
+// The dev site (zg-sunce-dev) uses the map's dev-branch preview and keeps a speed log (also with ?log): a "Log" button
+// downloads it.
+const DEV = location.pathname.startsWith('/zg-sunce-dev/');
+const MAP_HOST = DEV
   ? 'https://dev-zagreb-dedede.zvonimir-kristo.workers.dev' : 'https://zagreb-dedede.zvonimir-kristo.workers.dev';
 const MAP_URL = params.get('map') || MAP_HOST + '/map/zagreb3d.js';
 
@@ -687,11 +689,12 @@ async function main() {
   const tiles = params.get('tiles');
   let rawCafes, skyBufRaw;
   [map, rawCafes, skyBufRaw] = await Promise.all([
-    createMap({ canvas, ...(tiles && { tiles }), view: earlyView }),
+    createMap({ canvas, ...(tiles && { tiles }), view: earlyView, log: DEV || params.has('log') }),
     cafesReq,
     skyReq,
   ]);
   map.scene.add(markers, ringSprite, userSprite);
+  if (map.speedLog) addLogButton(map.speedLog);
 
   const skyBuf = new Uint8Array(skyBufRaw);
   cafes = rawCafes.map(([id, name, x, y, z], i) => {
@@ -748,3 +751,20 @@ main().catch((e) => {
   console.error(e);
   $('loading').textContent = 'Greška pri učitavanju karte. Pokušaj osvježiti stranicu.';
 });
+
+// Speed log download (dev site or ?log): a text file the user sends back for analysis.
+function addLogButton(speedLog) {
+  const b = document.createElement('button');
+  b.id = 'btn-log';
+  b.textContent = 'Log';
+  b.title = b.ariaLabel = 'Preuzmi zapis brzine';
+  b.addEventListener('click', () => {
+    const url = URL.createObjectURL(new Blob([speedLog()], { type: 'text/plain' }));
+    const a = Object.assign(document.createElement('a'), { href: url, download: `zg-sunce-log-${new Date().toISOString().slice(0, 16).replace(':', '')}.txt` });
+    document.body.append(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 10000);
+  });
+  document.getElementById('tools').append(b);
+}
