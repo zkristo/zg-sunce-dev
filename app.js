@@ -690,9 +690,11 @@ async function main() {
   const { createMap } = await mapModReq;
   early.push([performance.now(), 'map module imported']);
   const tiles = params.get('tiles');
+  // ?ground1=<url>: the 1 m ground, only from the user's own computer (tests/ground1-serve.mjs in zagreb-dedede).
+  const ground1 = params.get('ground1');
   let rawCafes, skyBufRaw;
   [map, rawCafes, skyBufRaw] = await Promise.all([
-    createMap({ canvas, ...(tiles && { tiles }), view: earlyView, log: DEV || params.has('log') }),
+    createMap({ canvas, ...(tiles && { tiles }), ...(ground1 && { ground1 }), view: earlyView, log: DEV || params.has('log') }),
     cafesReq,
     skyReq,
   ]);
