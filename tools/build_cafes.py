@@ -5,7 +5,8 @@ OSM is the main source. Every café also gets its skyline (see skyline.py), whic
 building and terrain shade test; that part needs numpy. Cafés and bars that only Overture knows are added when Overture is
 confident about them; run tools/fetch_overture.py first to download them (otherwise OSM only).
 Café points usually sit inside the building, so every point is moved to the nearest open
-spot next to it (street or square) — an approximation of where the terrace is.
+spot next to it (street or square) — an approximation of where the terrace is. A terrace drawn in OSM
+(leisure=outdoor_seating) replaces the approximation for the café closest to it.
 Usage:  python3 tools/build_cafes.py [--skylines]
 --skylines keeps the list in data/cafes.json as it is and only works out the skylines again.
 """
@@ -17,13 +18,17 @@ import sys
 import unicodedata
 from collections import Counter, defaultdict
 
-from common import CACHE, DATA, Index, Terrain, core_bbox, load_building_tops, load_buildings, load_landmarks, load_part_chunks, load_terrain, load_tile, overpass, tile_keys, to_local, write_json
+from common import (CACHE, DATA, Index, Terrain, core_bbox, inside, load_building_tops, load_buildings, load_landmarks, load_part_chunks,
+                    load_terrain, load_tile, overpass, seg_dist, tile_keys, to_local, write_json)
 from skyline import Skylines, encode_delta
 
 OVERTURE = os.path.join(CACHE, "overture.places.json")  # written by tools/fetch_overture.py
 KEEP_CLEARANCE = 1.0  # m: points at least this far from any wall are left where they are
 TERRACE_CLEARANCE = 2.5  # m: moved points end up this far from the nearest wall
 SEARCH_RADIUS = 30  # m
+TERRACE_REACH = 25  # m: a terrace drawn in OSM belongs to the closest café or restaurant, at most this far away
+# What is known about a café's terrace, the last value of its row in cafes.json.
+UNKNOWN, HAS_TERRACE, DRAWN = 0, 1, 2  # nothing; OSM says it has one; and where it is
 # Cafés just outside the displayed districts are kept too: the model has buildings 300 m beyond
 # the district edge, so within this margin there are still enough shadow casters around them.
 EDGE_MARGIN = 100  # m
@@ -52,6 +57,58 @@ def terrace_point(index, x, y):
     return None
 
 
+def osm_terraces(parts, n_core):
+    """(rings, rivals) from OSM: the drawn terraces as rings of local (x, y), a terrace mapped as a point being a ring
+    of one, and the points of restaurants and the like, whose terraces are not a café's."""
+    w, s, e, n = core_bbox(parts, n_core)
+    box = f"({s:.5f},{w:.5f},{n:.5f},{e:.5f})"
+    query = (f'[out:json][timeout:120];nw["leisure"="outdoor_seating"]{box};out geom;'
+             f'nwr["amenity"~"^(restaurant|fast_food|ice_cream|food_court|biergarten)$"]{box};out center;')
+    with open(overpass(query, "terraces.overpass.json"), encoding="utf-8") as f:
+        elements = json.load(f)["elements"]
+    rings, rivals = [], []
+    for el in elements:
+        at = el if "lat" in el else el.get("center")
+        if el.get("tags", {}).get("leisure") != "outdoor_seating":
+            rivals.append(to_local(at["lon"], at["lat"]))
+        else:
+            rings.append([to_local(g["lon"], g["lat"]) for g in el.get("geometry", [at])])
+    return rings, rivals
+
+
+def ring_distance(x, y, ring):
+    """Distance from a point to a terrace, 0 inside it."""
+    if len(ring) == 1:
+        return math.dist((x, y), ring[0])
+    return 0 if inside(x, y, [ring]) else min(seg_dist(x, y, ring[i - 1], ring[i]) for i in range(1, len(ring)))
+
+
+def match_terraces(points, rings):
+    """{point index: ring}: each terrace goes to the point closest to it, and each point gets its closest such terrace."""
+    best = {}
+    for ring in rings:
+        d, i = min((ring_distance(x, y, ring), i) for i, (x, y) in enumerate(points))
+        if d <= TERRACE_REACH and (i not in best or d < best[i][0]):
+            best[i] = (d, ring)
+    return {i: ring for i, (_, ring) in best.items()}
+
+
+def ring_spot(index, ring):
+    """The middle of a terrace, or if a building stands there, its spot furthest from any wall; None if all of it lies
+    under a building."""
+    xs, ys = [p[0] for p in ring], [p[1] for p in ring]
+    centre = (min(xs) + max(xs)) / 2, (min(ys) + max(ys)) / 2
+    spots = [centre]
+    if len(ring) > 1:
+        spots += [(x, y) for i in range(int(max(xs) - min(xs)) + 1) for j in range(int(max(ys) - min(ys)) + 1)
+                  if inside(x := min(xs) + i + 0.5, y := min(ys) + j + 0.5, [ring])]
+        spots = [s for s in spots if inside(*s, [ring])] or spots[:1]
+    if len(ring) > 1 and inside(*centre, [ring]) and index.nearest(*centre)[0] >= KEEP_CLEARANCE:
+        return centre
+    clearance, spot = max((index.nearest(x, y)[0], (x, y)) for x, y in spots)
+    return spot if clearance > 0 else None
+
+
 def name_key(name):
     """Name without accents, punctuation and words like "caffe bar", for matching across sources."""
     s = unicodedata.normalize("NFKD", name or "").encode("ascii", "ignore").decode().lower()
@@ -77,7 +134,7 @@ def osm_places(parts, n_core):
         x, y = to_local(lon, lat)
         places.append({
             "id": f'{el["type"][0]}{el["id"]}', "name": tags.get("name") or "", "type": tags["amenity"], "x": x, "y": y,
-            "outdoor": tags.get("outdoor_seating") is not None,
+            "outdoor": tags.get("outdoor_seating") not in (None, "no"),
             "skip": tags.get("access") == "private" or tags.get("outdoor_seating") == "no",
         })
     return places
@@ -163,8 +220,12 @@ def main():
     osm = osm_places(parts, n_core)
     extra = overture_places(osm, index, parts, stats)
 
+    places = osm + extra
+    rings, rivals = osm_terraces(parts, n_core)
+    drawn = match_terraces([(p["x"], p["y"]) for p in places] + rivals, rings)
+
     cafes, moved = [], 0
-    for p in osm + extra:
+    for i, p in enumerate(places):
         src = "overture" if p["id"][0] == "o" else "osm"
         if p["skip"]:
             stats[f"{src}: private or no outdoor seating"] += 1
@@ -175,12 +236,15 @@ def main():
         if near is None or (near >= n_core and abs(core.nearest(x, y, reach=2)[0]) > EDGE_MARGIN):
             stats[f"{src}: outside the area"] += 1
             continue
-        pt = terrace_point(index, x, y)
+        spot = ring_spot(index, drawn[i]) if i in drawn else None
+        pt = terrace_point(index, x, y) if spot is None else (*spot, False)
         if pt is None:
             stats[f"{src}: no open space nearby"] += 1
             continue
         x, y, was_moved = pt
         moved += was_moved
+        known = DRAWN if spot else HAS_TERRACE if i in drawn or p["outdoor"] else UNKNOWN
+        stats[("terrace unknown", "terrace known, place guessed", "terrace drawn in OSM")[known]] += 1
         stats[f"{src}: kept"] += 1
         cafes.append(
             {
@@ -189,13 +253,14 @@ def main():
                 "x": round(x, 1),
                 "y": round(y, 1),
                 "z": round(terrain.at(x, y), 1),
+                "terrace": known,
             }
         )
     cafes.sort(key=lambda c: c["id"])
     for k in sorted(stats):
         print(f"  {stats[k]:5d}  {k}")
     print(f"  {len(cafes)} cafés ({moved} moved out of buildings)")
-    write_json("cafes.json", [[c["id"], c["name"], c["x"], c["y"], c["z"]] for c in cafes])
+    write_json("cafes.json", [[c["id"], c["name"], c["x"], c["y"], c["z"], c["terrace"]] for c in cafes])
     write_skylines([(c["x"], c["y"], c["z"]) for c in cafes], parts, terrain)
 
 

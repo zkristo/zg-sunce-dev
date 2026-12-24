@@ -346,6 +346,9 @@ function distanceLabel(c) {
   return m < 950 ? `${Math.round(m / 10) * 10} m` : `${(m / 1000).toFixed(1)} km`;
 }
 
+// What is known about a café's terrace (build_cafes.py: UNKNOWN, HAS_TERRACE, DRAWN).
+const TERRACE_NOTE = ['Terasa nije potvrđena', 'Ima terasu, položaj je procjena', 'Položaj terase s OpenStreetMapa'];
+
 let renderedPanelKey = null, lastSearchSlot = null, cafeDistEl = null, cafeNeedleEl = null;
 function cafePanel(c) {
   const s = schedule(c), d = state.day, n = s.length;
@@ -363,6 +366,7 @@ function cafePanel(c) {
   return [
     el('h2', { class: 'name' }, c.name || 'Kafić bez imena'),
     cafeDistEl,
+    el('div', { class: 'sub' }, TERRACE_NOTE[c.terrace ?? 0]),
     bar,
     sunTimes(s, d),
     el('div', { class: 'links' }, el('a', { href: googleMapsUrl(c), target: '_blank', rel: 'noopener' }, 'Google karte')),
@@ -702,7 +706,7 @@ async function main() {
   if (map.speedLog) setupLog();
 
   const skyBuf = new Uint8Array(skyBufRaw);
-  cafes = rawCafes.map(([id, name, x, y, z], i) => {
+  cafes = rawCafes.map(([id, name, x, y, z, terrace], i) => {
     const off = i * 360;
     let acc = 0;
     for (let k = 0; k < 360; k++) {
@@ -716,6 +720,7 @@ async function main() {
       x,
       y,
       z,
+      terrace,
       sky: skyBuf.subarray(off, off + 360),
       state: SHADE,
       pos: new THREE.Vector3(x, z + 2, -y),
