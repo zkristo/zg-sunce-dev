@@ -176,6 +176,16 @@ def load_building_tops():
     return _read_buildings()[2]
 
 
+def load_part_chunks():
+    """Map chunk "i_j" of every part in load_buildings() order; None for the parts of landmark buildings."""
+    header = _read_buildings()[0]
+    keys = []
+    for x0, y0, n_parts, *rest in header["chunks"]:
+        marks = rest[5] if len(rest) > 5 else 0
+        keys += [f"{x0 // 6000}_{y0 // 6000}"] * (n_parts - marks) + [None] * marks
+    return keys
+
+
 def load_terrain():
     """{x0, y0, cell, nx, ny, z0, h}: h in decimetres above z0, row by row from the south-west corner."""
     header, data, start = _unpack("terrain.bin", b"ZGT1")
@@ -183,6 +193,53 @@ def load_terrain():
     if sys.byteorder != "little":
         h.byteswap()
     return {**header, "h": h.tolist()}
+
+
+# ---------- the map's detailed buildings (real roofs) ----------
+#
+# The same files the map streams in when zoomed in, from the zg-sunce-tiles repo; layouts are described in
+# zagreb-dedede's tools/build_tiles.py.
+
+TILE_DATA = "https://zkristo.github.io/zg-sunce-tiles/v3/"
+TILE_DIR = os.path.join(os.path.dirname(ROOT), "zg-sunce-tiles", "v3")  # used instead when checked out next to this repo
+
+
+def _tile_file(name):
+    local = os.path.join(TILE_DIR, name)
+    if not os.path.exists(local):
+        local = os.path.join(CACHE, "tile_" + name)
+        if os.path.exists(local) and time.time() - os.path.getmtime(local) > MAP_DATA_AGE:
+            os.remove(local)
+        fetch(TILE_DATA + name, "tile_" + name)
+    with open(local, "rb") as f:
+        return f.read()
+
+
+@functools.lru_cache(maxsize=1)
+def tile_keys():
+    """The chunks "i_j" that have a detailed tile."""
+    return frozenset(json.loads(_tile_file("index.json"))["tiles"])
+
+
+def _tile_header(data, tag):
+    if data[:4] != tag:
+        raise ValueError(f"not a {tag.decode()} file")
+    (n,) = struct.unpack_from("<I", data, 4)
+    return json.loads(data[8 : 8 + n]), 8 + n
+
+
+def load_tile(key):
+    """[(x0, y0, vertices, triangles, index bits, offset, data)]: the one mesh of a detailed tile."""
+    data = _tile_file(key + ".bin")
+    h, start = _tile_header(data, b"ZGD1")
+    return [(h["x0"], h["y0"], h["verts"], h["tris"], h["index"], start, data)]
+
+
+def load_landmarks():
+    """The same for the landmark buildings, which the tiles leave out."""
+    data = _tile_file("landmarks.bin")
+    h, start = _tile_header(data, b"ZGM1")
+    return [(*mesh[:5], start + mesh[5], data) for mesh in h["meshes"]]
 
 
 def core_bbox(parts, n_core):

@@ -2,12 +2,15 @@
 
 For every café and every 1° of compass direction this finds the highest angle above the horizon that a building
 roof or the ground reaches, seen from the terrace (EYE m above the ground). The sun is blocked when its altitude
-is below the skyline in its direction. Buildings are prisms with flat roofs, so this gives the same answer as
-casting a ray at the sun, just worked out once here instead of in every visitor's browser.
+is below the skyline in its direction. This gives the same answer as casting a ray at the sun, just worked out once
+here instead of in every visitor's browser. Buildings within DETAIL_RANGE are the detailed models the map shows (real
+roofs): seen from the terrace, a triangle is always highest on one of its edges, so the edges are enough. Buildings
+further away are prisms as high as their ridge (a few metres of roof are below the 0.5° steps there).
 
 Used by build_cafes.py. Needs numpy.
 """
 import base64
+import functools
 import math
 
 import numpy as np
@@ -16,6 +19,8 @@ EYE = 1.2  # m above the ground, as in app.js
 BINS = 360  # compass directions, 1° each; bin k covers k°..k+1°, measured clockwise from north
 STEPS_PER_DEGREE = 2  # stored as round(angle × 2) in one byte: 0.5° steps up to 127.5°
 BUILDING_RANGE = 3000  # m
+DETAIL_RANGE = 1000  # m: chunks closer than this count with their real roofs
+CHUNK = 600  # m, the map's building chunks
 MIN_ANGLE = math.radians(0.5)  # buildings lower than this as seen from the terrace are skipped early
 CELL = 250  # m, grid for finding nearby walls
 TERRAIN_RANGE = 15000  # m
@@ -30,18 +35,41 @@ def _terrain_samples():
     return np.array(out)
 
 
+def mesh_edges(meshes):
+    """Edges of detailed building meshes (common.load_tile), each once: [ax, ay, az, bx, by, bz] in local m."""
+    out = [np.empty((0, 6), np.float32)]
+    for x0, y0, n_verts, n_tris, bits, at, data in meshes:
+        pos = np.frombuffer(data, "<i2", n_verts * 3, at).reshape(-1, 3).astype(np.float32) / 10  # x, height, -y
+        p = np.stack([pos[:, 0] + x0 / 10, y0 / 10 - pos[:, 2], pos[:, 1]], axis=1)
+        after = at + (n_verts * 6 + 3) // 4 * 4
+        t = np.frombuffer(data, "<u4" if bits == 32 else "<u2", n_tris * 3, after).reshape(-1, 3).astype(np.int64)
+        e = np.sort(np.concatenate([t[:, [0, 1]], t[:, [1, 2]], t[:, [2, 0]]]), axis=1)
+        e = np.unique(e[:, 0] * n_verts + e[:, 1])
+        out.append(np.concatenate([p[e // n_verts], p[e % n_verts]], axis=1).astype(np.float32))
+    return np.concatenate(out)
+
+
 class Skylines:
-    def __init__(self, parts, tops, terrain):
-        """parts: footprints as lists of rings of (x, y) in m; tops: roof height per part (same datum as terrain)."""
-        ax, ay, bx, by, top = [], [], [], [], []
-        for rings, t in zip(parts, tops):
+    def __init__(self, parts, tops, terrain, chunks=None, tiles=(), load_tile=None, landmarks=()):
+        """parts: footprints as lists of rings of (x, y) in m; tops: roof height per part (same datum as terrain).
+
+        For real roofs: chunks: map chunk "i_j" per part (None: landmark); tiles: the chunks that have a detailed
+        tile; load_tile(key): its meshes; landmarks: the landmark buildings' meshes. Without them, prisms only."""
+        self.tiles = {key: k for k, key in enumerate(sorted(tiles))}
+        self.tile_edges = functools.lru_cache(maxsize=100)(lambda key: mesh_edges(load_tile(key)))
+        self.landmarks = mesh_edges(landmarks)
+        ax, ay, bx, by, top, chunk = [], [], [], [], [], []
+        for p, (rings, t) in enumerate(zip(parts, tops)):
+            if tiles and chunks[p] is None:
+                continue  # a landmark: always with its real roof
+            c = self.tiles.get(chunks[p], -1) if tiles else -1
             for ring in rings:
                 for i in range(len(ring)):
                     (x0, y0), (x1, y1) = ring[i - 1], ring[i]
-                    ax.append(x0), ay.append(y0), bx.append(x1), by.append(y1), top.append(t)
-        self.ax, self.ay, self.bx, self.by, self.top = (np.array(v) for v in (ax, ay, bx, by, top))
+                    ax.append(x0), ay.append(y0), bx.append(x1), by.append(y1), top.append(t), chunk.append(c)
+        self.ax, self.ay, self.bx, self.by, self.top = (np.array(v, float) for v in (ax, ay, bx, by, top))
+        self.chunk = np.array(chunk, np.int64)  # number of the detailed tile that has this wall's building, or -1
         mx, my = (self.ax + self.bx) / 2, (self.ay + self.by) / 2
-        self.half = np.hypot(self.bx - self.ax, self.by - self.ay) / 2
         cells = np.floor(mx / CELL).astype(np.int64) * 100000 + np.floor(my / CELL).astype(np.int64)
         order = np.argsort(cells, kind="stable")
         keys, starts = np.unique(cells[order], return_index=True)
@@ -78,19 +106,38 @@ class Skylines:
         ang = np.where(inside, np.arctan2(self._terrain_at(px, py) - eye, self.samples), -1.0)
         sky = np.maximum(sky, ang.max(axis=1))
 
-        # Buildings: walls within range, each intersected with the centre ray of the bins it covers.
+        # Detailed buildings nearby and the landmarks.
+        self._raise(sky, *(self.landmarks - np.float32([x, y, eye, x, y, eye])).T)
+        detailed = []
+        reach = DETAIL_RANGE // CHUNK + 1
+        ci, cj = math.floor(x / CHUNK), math.floor(y / CHUNK)
+        for i in range(ci - reach, ci + reach + 1):
+            for j in range(cj - reach, cj + reach + 1):
+                key = f"{i}_{j}"
+                away = math.hypot(max(i * CHUNK - x, 0, x - (i + 1) * CHUNK), max(j * CHUNK - y, 0, y - (j + 1) * CHUNK))
+                if key in self.tiles and away < DETAIL_RANGE:
+                    detailed.append(self.tiles[key])
+                    self._raise(sky, *(self.tile_edges(key) - np.float32([x, y, eye, x, y, eye])).T)
+
+        # The other buildings: walls within range.
         reach = BUILDING_RANGE // CELL + 1
         ci, cj = math.floor(x / CELL), math.floor(y / CELL)
         idx = [self.grid[k] for di in range(-reach, reach + 1) for dj in range(-reach, reach + 1)
                if (k := (ci + di) * 100000 + cj + dj) in self.grid]
-        if not idx:
-            return sky
-        idx = np.concatenate(idx)
-        ax, ay, bx, by = self.ax[idx] - x, self.ay[idx] - y, self.bx[idx] - x, self.by[idx] - y
-        rise = self.top[idx] - eye
-        near = np.maximum(np.hypot((ax + bx) / 2, (ay + by) / 2) - self.half[idx], 0.1)
+        if idx:
+            idx = np.concatenate(idx)
+            idx = idx[~np.isin(self.chunk[idx], detailed)]
+            rise = self.top[idx] - eye
+            self._raise(sky, self.ax[idx] - x, self.ay[idx] - y, rise, self.bx[idx] - x, self.by[idx] - y, rise)
+        return sky
+
+    def _raise(self, sky, ax, ay, az, bx, by, bz):
+        """Raise the skyline to edges from a to b (m from the eye), each met by the centre rays of the bins it covers."""
+        half = np.hypot(bx - ax, by - ay) / 2
+        near = np.maximum(np.hypot((ax + bx) / 2, (ay + by) / 2) - half, 0.1)
+        rise = np.maximum(az, bz)
         keep = (rise > 0) & (near < BUILDING_RANGE) & (np.arctan2(rise, near) > MIN_ANGLE)
-        ax, ay, bx, by, rise = ax[keep], ay[keep], bx[keep], by[keep], rise[keep]
+        ax, ay, az, bx, by, bz = (v[keep].astype(float) for v in (ax, ay, az, bx, by, bz))
 
         az_a = np.degrees(np.arctan2(ax, ay)) % 360
         az_b = np.degrees(np.arctan2(bx, by)) % 360
@@ -100,7 +147,7 @@ class Skylines:
         count = np.floor(lo + np.abs(delta) - 0.5).astype(np.int64) - first + 1
         has = count > 0
         if not has.any():
-            return sky
+            return
         e = np.repeat(np.nonzero(has)[0], count[has])
         k = np.repeat(first[has], count[has]) + (np.arange(len(e)) - np.repeat(np.cumsum(count[has]) - count[has], count[has]))
         k %= BINS
@@ -110,10 +157,10 @@ class Skylines:
         ok = np.abs(denom) > 1e-12
         safe = np.where(ok, denom, 1.0)
         dist = (ax[e] * ey - ay[e] * ex) / safe  # along the ray
-        s = (ax[e] * dn - ay[e] * de) / safe  # along the wall
+        s = (ax[e] * dn - ay[e] * de) / safe  # along the edge
         ok &= (dist > 0) & (s >= -1e-9) & (s <= 1 + 1e-9)
-        np.maximum.at(sky, k[ok], np.arctan2(rise[e[ok]], dist[ok]))
-        return sky
+        height = az[e] + (bz[e] - az[e]) * s
+        np.maximum.at(sky, k[ok], np.arctan2(height[ok], dist[ok]))
 
 
 def encode(sky):

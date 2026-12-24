@@ -6,16 +6,18 @@ building and terrain shade test; that part needs numpy. Cafés and bars that onl
 confident about them; run tools/fetch_overture.py first to download them (otherwise OSM only).
 Café points usually sit inside the building, so every point is moved to the nearest open
 spot next to it (street or square) — an approximation of where the terrace is.
-Usage:  python3 tools/build_cafes.py
+Usage:  python3 tools/build_cafes.py [--skylines]
+--skylines keeps the list in data/cafes.json as it is and only works out the skylines again.
 """
 import json
 import math
 import os
 import re
+import sys
 import unicodedata
 from collections import Counter, defaultdict
 
-from common import CACHE, DATA, Index, Terrain, core_bbox, load_building_tops, load_buildings, load_terrain, overpass, to_local, write_json
+from common import CACHE, DATA, Index, Terrain, core_bbox, load_building_tops, load_buildings, load_landmarks, load_part_chunks, load_terrain, load_tile, overpass, tile_keys, to_local, write_json
 from skyline import Skylines, encode_delta
 
 OVERTURE = os.path.join(CACHE, "overture.places.json")  # written by tools/fetch_overture.py
@@ -130,12 +132,32 @@ def overture_places(osm, index, parts, stats):
     ]
 
 
+def write_skylines(spots, parts, terrain):
+    """data/cafes.sky.bin for the cafés' spots [(x, y, z), …], in their order."""
+    skylines = Skylines(parts, load_building_tops(), terrain, load_part_chunks(), tile_keys(), load_tile, load_landmarks())
+    # Neighbours one after the other, so each detailed tile is read once.
+    order = sorted(range(len(spots)), key=lambda i: (spots[i][0] // 600, spots[i][1] // 600))
+    out = [b""] * len(spots)
+    for i in order:
+        # 360 delta-encoded bytes per café (one per degree from north) = skyline angle × 2
+        out[i] = encode_delta(skylines.of(*spots[i]))
+    sky_path = os.path.join(DATA, "cafes.sky.bin")
+    with open(sky_path, "wb") as f:
+        f.write(b"".join(out))
+    print(f"  wrote data/cafes.sky.bin: {os.path.getsize(sky_path) / 1024:.0f} KB")
+
+
 def main():
     parts, n_core = load_buildings()
     index = Index(parts)
     core = Index(parts[:n_core])
     t = load_terrain()
     terrain = Terrain(t["x0"], t["y0"], t["cell"], t["nx"], t["ny"], [v / 10 for v in t["h"]])
+
+    if "--skylines" in sys.argv[1:]:
+        with open(os.path.join(DATA, "cafes.json"), encoding="utf-8") as f:
+            write_skylines([c[2:5] for c in json.load(f)], parts, terrain)
+        return
 
     stats = Counter()
     osm = osm_places(parts, n_core)
@@ -170,19 +192,11 @@ def main():
             }
         )
     cafes.sort(key=lambda c: c["id"])
-    skylines = Skylines(parts, load_building_tops(), terrain)
-    sky_bytes = bytearray()
-    for c in cafes:
-        # 360 delta-encoded bytes per café (one per degree from north) = skyline angle × 2
-        sky_bytes.extend(encode_delta(skylines.of(c["x"], c["y"], c["z"])))
     for k in sorted(stats):
         print(f"  {stats[k]:5d}  {k}")
     print(f"  {len(cafes)} cafés ({moved} moved out of buildings)")
     write_json("cafes.json", [[c["id"], c["name"], c["x"], c["y"], c["z"]] for c in cafes])
-    sky_path = os.path.join(DATA, "cafes.sky.bin")
-    with open(sky_path, "wb") as f:
-        f.write(sky_bytes)
-    print(f"  wrote data/cafes.sky.bin: {os.path.getsize(sky_path) / 1024:.0f} KB")
+    write_skylines([(c["x"], c["y"], c["z"]) for c in cafes], parts, terrain)
 
 
 if __name__ == "__main__":

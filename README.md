@@ -23,7 +23,7 @@ ova aplikacija dodaje kafiće, njihovo sunce i sjenu, klizač i popise. `?map=�
 
 | Datoteka | Izvor | Alat |
 | --- | --- | --- |
-| `data/cafes.json` | © [OpenStreetMap](https://www.openstreetmap.org/copyright) doprinositelji (ODbL), Overpass API; kafići kojih nema u OSM-u iz [Overture Maps](https://overturemaps.org/) (CDLA-Permissive-2.0, samo pouzdanost ≥ 0,8); obzor svake terase iz zgrada i terena karte | `python3 tools/fetch_overture.py` (treba `pip install duckdb`), zatim `python3 tools/build_cafes.py` |
+| `data/cafes.json` | © [OpenStreetMap](https://www.openstreetmap.org/copyright) doprinositelji (ODbL), Overpass API; kafići kojih nema u OSM-u iz [Overture Maps](https://overturemaps.org/) (CDLA-Permissive-2.0, samo pouzdanost ≥ 0,8); obzor svake terase iz zgrada i terena karte | `python3 tools/fetch_overture.py` (treba `pip install duckdb`), zatim `python3 tools/build_cafes.py` (samo obzori, bez novog popisa: `--skylines`) |
 | sve ostalo (zgrade, teren, zelenilo, ulice, vode, stabla) | vidi README repozitorija zagreb-dedede | |
 
 Alati trebaju `pip install -r tools/requirements.txt` i preuzete datoteke spremaju u `tools/cache/` (obriši mapu za
@@ -34,7 +34,8 @@ Actions).
 
 ## Ograničenja modela
 
-- Zgrade su prizme od tla do najviše točke krova (`Z_Max`), pa su sjene kosih krovova malo predugačke.
+- Sunce i sjena terasa računaju se s pravim krovovima (detaljne zgrade iz [zg-sunce-tiles](https://github.com/zkristo/zg-sunce-tiles)) do 1 km od
+  terase; dalje su zgrade prizme do najviše točke krova.
 - Teren je mreža od 20 m (dalje od 2 km od kamere crta se svaka druga točka): uz zgrade izveden iz njihovih podnožja (podrumske „jame” ispravljene prema modelu DGU-a),
   više od 300–600 m od zgrada iz digitalnog modela reljefa DGU-a (20 m, golo tlo bez krošanja i zgrada). Tendi i suncobrana nema.
 - Stabla iz katastra su samo ona s javnih površina, većinom stanje iz 2016.; OpenStreetMap dodaje oko 15 000 stabala iz vrtova i dvorišta (bez oznaka veličine pretpostavljeno 8 m visine i krošnje); visina i širina krošnje poznate su samo kao razredi, pa je svako stablo elipsoid približne veličine. Listopadna stabla bacaju sjenu od 1. ožujka do 30. studenoga. Terasa koju zaklanja samo krošnja prikazuje se zasebno („pod krošnjom”).
