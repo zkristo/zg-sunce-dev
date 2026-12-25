@@ -15,7 +15,7 @@ const early = []; // log lines [time, text] from before the map (and its log) ex
 // Scene coordinates: X = east, Y = up (metres above data z0), Z = south. Data files use x = east, y = north.
 
 const DEG = Math.PI / 180;
-const STEP = 5 * 60 * 1000; // slider / schedule resolution
+const STEP = 5 * 60 * 1000; // schedule resolution, and the slider's unit
 const EYE = 1.2; // m above ground where a terrace is tested for sun
 const SHADE = 0, TREE = 1, SUN = 2; // state of a terrace
 const STATE_NAME = ['shade', 'tree', 'sun'];
@@ -231,7 +231,7 @@ function computeDay(t) {
   };
 }
 
-// State of one café at every slider step of the day (cached).
+// The sun at every step of the day (cached).
 function getDaySun(d) {
   if (!d.sun) {
     d.sun = new Array(d.n);
@@ -240,6 +240,33 @@ function getDaySun(d) {
   return d.sun;
 }
 
+// The states of all cafés at one step of the day (cached: they take a phone 4 ms, half a frame).
+function statesAt(d, i) {
+  d.states ??= [];
+  if (!d.states[i]) {
+    const s = getDaySun(d)[i];
+    d.states[i] = Uint8Array.from(cafes, (c) => stateAt(c, s));
+  }
+  return d.states[i];
+}
+
+// ... and all steps ahead of time while the phone has nothing else to do, those around the shown time first, so that the
+// slider does not wait for them.
+const whenIdle = window.requestIdleCallback ?? ((f) => setTimeout(f, 60));
+function prepareStates(d) {
+  if (d !== state.day) return;
+  const here = Math.min(d.n - 1, Math.max(0, Math.floor((state.time - d.start) / STEP)));
+  for (let k = 0; k < d.n; k++) {
+    for (const i of [here + k, here - k]) {
+      if (i < 0 || i >= d.n || d.states?.[i]) continue;
+      statesAt(d, i);
+      whenIdle(() => prepareStates(d));
+      return;
+    }
+  }
+}
+
+// State of one café at every step of the day (cached).
 function schedule(cafe) {
   const d = state.day, key = cafe.id + d.key;
   if (!schedules.has(key)) {
@@ -263,15 +290,34 @@ function forecast(cafe) {
   return s.includes(SUN) ? 'danas više nema sunca' : 'nema sunca cijeli dan';
 }
 
+// Show the chosen time (state.time): the dots and the texts at once, the sun on the map glides there (moveSun).
+let shownStates = null;
 function applyTime() {
-  const s = map.setTime(state.time); // light, sky, shadows and leaves
+  const s = map.sunAt(state.time), d = state.day, i = Math.floor((state.time - d.start) / STEP);
   state.alt = s.alt;
   if (state.ready) {
-    for (const c of cafes) c.state = stateAt(c, s);
-    updateMarkerStates();
+    const known = !state.live && i >= 0 && i < d.n ? statesAt(d, i) : null; // live: to the minute
+    if (!known || known !== shownStates) {
+      cafes.forEach((c, k) => { c.state = known ? known[k] : stateAt(c, s); });
+      updateMarkerStates();
+      shownStates = known;
+    }
   }
   updateUI();
   map.requestRender();
+}
+
+// Before every frame: the map's sun (light, sky, shadows and leaves) runs after the chosen time and catches up within
+// a few frames, so shadows move like in a film, whatever steps the finger on the slider makes.
+const GLIDE = 40; // ms in which it covers two thirds of the way
+let sunTime = NaN, sunMovedAt = -Infinity; // the moment the map shows, and when it got there
+function moveSun() {
+  const to = +state.time, left = to - sunTime;
+  if (left === 0) return;
+  const t = performance.now(), dt = t - sunMovedAt > 200 ? 16 : t - sunMovedAt; // from a standstill: one frame's way
+  sunTime = Math.abs(left) > 2000 ? Math.round(sunTime + left * (1 - Math.exp(-dt / GLIDE))) : to; // (at first: NaN)
+  sunMovedAt = t;
+  map.setTime(new Date(sunTime));
 }
 
 // ---------- UI ----------
@@ -295,8 +341,9 @@ function updateUI() {
   $('t-rise').textContent = hhmm(d.sunrise);
   $('t-set').textContent = hhmm(d.sunset);
   const slider = $('slider');
+  const at = Math.min(d.n - 1, Math.max(0, (state.time - d.start) / STEP));
   slider.max = d.n - 1;
-  slider.value = Math.min(d.n - 1, Math.max(0, Math.round((state.time - d.start) / STEP)));
+  if (Math.abs(slider.value - at) > 0.01) slider.value = at; // (not while a finger moves it)
 
   const count = $('count');
   count.hidden = !state.ready || night;
@@ -506,6 +553,7 @@ function select(cafe) {
   openPanel('cafe');
 }
 
+let timeChosen = false; // on the slider, since the last frame
 // Tapping the time slides the slider back to now; shadows and markers follow as if it were dragged.
 let timeTween = null;
 function backToNow() {
@@ -596,7 +644,8 @@ function bindUI() {
     timeTween = null;
     state.live = false;
     state.time = new Date(state.day.start + e.target.value * STEP);
-    applyTime();
+    timeChosen = true; // shown with the next frame: there can be several of these in one
+    map.requestRender();
   });
   $('clock').addEventListener('click', backToNow);
   $('btn-search').addEventListener('click', () => openPanel(state.panel === 'search' ? null : 'search'));
@@ -656,7 +705,10 @@ let lastMinute = -1;
 function tick(force) {
   const t = now(), minute = Math.floor(t / 60000);
   const day = computeDay(t);
-  if (!state.day || (state.live && day.key !== state.day.key)) state.day = day;
+  if (!state.day || (state.live && day.key !== state.day.key)) {
+    state.day = day;
+    whenIdle(() => prepareStates(day));
+  }
   if (!state.live || (minute === lastMinute && !force)) return;
   lastMinute = minute;
   state.time = t;
@@ -724,7 +776,12 @@ async function main() {
 
   const needleEl = $('needle');
   let lastAzimuth = NaN;
-  map.onFrame(stepTimeTween);
+  map.onFrame(() => {
+    stepTimeTween();
+    if (timeChosen) applyTime();
+    timeChosen = false;
+    moveSun();
+  });
   map.onRender(() => {
     projected = null;
     if (Math.abs(zoomFactor() - dotZoom) > 0.01) updateMarkerSizes();
@@ -787,7 +844,7 @@ function setupLog() {
     const b = e.target.closest('button, a, li, [role=button]');
     if (b) log(`click ${b.tagName.toLowerCase()}${b.id ? '#' + b.id : ''} "${(b.ariaLabel || b.textContent || '').trim().slice(0, 40)}"`);
   }, true);
-  $('slider').addEventListener('input', (e) => log(`slider ${e.target.value}`));
+  $('slider').addEventListener('input', (e) => log(`slider ${(+e.target.value).toFixed(2)}`));
   navigator.geolocation && navigator.permissions?.query({ name: 'geolocation' }).then((p) => log(`location permission ${p.state}`), () => {});
 
   const b = document.createElement('button');
