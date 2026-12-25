@@ -775,7 +775,7 @@ async function main() {
   });
 
   const needleEl = $('needle');
-  let lastAzimuth = NaN;
+  let lastAzimuth = 0;
   map.onFrame(() => {
     stepTimeTween();
     if (timeChosen) applyTime();
