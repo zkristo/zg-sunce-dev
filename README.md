@@ -43,3 +43,5 @@ Actions).
   najveći kut iznad horizonta do kojeg sežu krovovi ili tlo, za svaki stupanj smjera. Terasa je u sjeni kad je sunce
   niže od obzora u svom smjeru.
 - OSM točka kafića obično je unutar zgrade, pa se pomiče na najbliži otvoreni prostor — to je procjena položaja terase.
+  Ako je najbliža terasa ucrtana u OSM-u (`leisure=outdoor_seating`, do 25 m, a nijedan restoran nije bliži), uzima se njezin
+  položaj. Zadnja vrijednost retka u `cafes.json` kaže što se o terasi zna: 0 ništa, 1 OSM kaže da postoji, 2 ucrtana je.
