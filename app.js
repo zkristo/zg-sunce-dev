@@ -746,12 +746,13 @@ async function main() {
   const ground1 = params.get('ground1');
   let rawCafes, skyBufRaw;
   [map, rawCafes, skyBufRaw] = await Promise.all([
-    createMap({ canvas, ...(tiles && { tiles }), ...(ground1 && { ground1 }), view: earlyView, log: DEV || params.has('log') }),
+    createMap({ canvas, ...(tiles && { tiles }), ...(ground1 && { ground1 }), view: earlyView, log: DEV || params.has('log'), dev: DEV }),
     cafesReq,
     skyReq,
   ]);
   map.scene.add(markers, ringSprite, userSprite);
   if (map.speedLog) setupLog();
+  if (map.dev) setupDevMode().catch((e) => console.error(e));
 
   const skyBuf = new Uint8Array(skyBufRaw);
   cafes = rawCafes.map(([id, name, x, y, z], i) => {
@@ -860,4 +861,17 @@ function setupLog() {
     setTimeout(() => URL.revokeObjectURL(url), 10000);
   });
   document.getElementById('tools').append(b);
+}
+
+// Dev mode (dev site only): its panel comes with the map (devmode.js); a "Dev" button opens it.
+async function setupDevMode() {
+  const { createDevMode } = await import(new URL('devmode.js', MAP_URL).href);
+  const devMode = createDevMode(map, { info: () => `Time shown: ${state.time.toISOString()}` });
+  const b = document.createElement('button');
+  b.id = 'btn-dev';
+  b.textContent = 'Dev';
+  b.title = b.ariaLabel = 'Dev mode';
+  b.addEventListener('click', devMode.toggle);
+  $('tools').append(b);
+  window.devMode = devMode; // for tests and the console
 }

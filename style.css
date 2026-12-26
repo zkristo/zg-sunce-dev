@@ -236,4 +236,6 @@ html, body {
   #tools { flex-direction: row; }
 }
 #top h1.visually-hidden { padding: 0; border: 0; box-shadow: none; }
-#btn-log { font-size: 12px; font-weight: 600; }
+#btn-log, #btn-dev { font-size: 12px; font-weight: 600; }
+/* Dev mode's numbers stand in the top right corner. */
+.devmode #top { right: 122px; }
